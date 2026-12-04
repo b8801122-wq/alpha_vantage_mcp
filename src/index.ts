@@ -70,7 +70,7 @@ async function fetchAlphaVantage(
 function createMcpServer(apiKey: string): McpServer {
   const server = new McpServer({
     name: "alpha-vantage-mcp",
-    version: "1.0.0",
+    version: "1.0.1",
   });
 
   // 1. 即時/最新收盤報價 (GLOBAL_QUOTE)
