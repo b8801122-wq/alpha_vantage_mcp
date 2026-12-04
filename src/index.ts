@@ -33,7 +33,7 @@ async function fetchAlphaVantage(
 
   const response = await fetch(url.toString(), {
     headers: {
-      "User-Agent": "alpha-vantage-mcp-cloudflare/1.2",
+      "User-Agent": "alpha-vantage-mcp-cloudflare/1.3",
     },
   });
 
@@ -76,7 +76,7 @@ async function fetchAlphaVantage(
 function createMcpServer(apiKey: string): McpServer {
   const server = new McpServer({
     name: "alpha-vantage-mcp",
-    version: "1.2.0",
+    version: "1.3.0",
   });
 
   // 1. 即時/最新收盤報價 (GLOBAL_QUOTE)
@@ -272,20 +272,16 @@ function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, 
   });
 }
 
-function buildAuthServerMetadata(origin: string) {
-  return {
-    issuer: origin,
-    authorization_endpoint: `${origin}/oauth/authorize`,
-    token_endpoint: `${origin}/oauth/token`,
-    registration_endpoint: `${origin}/oauth/register`,
-    response_types_supported: ["code"],
-    response_modes_supported: ["query"],
-    grant_types_supported: ["authorization_code", "refresh_token"],
-    token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
-    code_challenge_methods_supported: ["S256", "plain"],
-    scopes_supported: ["mcp:tools"],
-    service_documentation: `${origin}/healthz`,
-  };
+function withCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+    headers.set(k, v);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export default {
@@ -299,19 +295,19 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    // 1. 健康檢查與診斷端點（可用瀏覽器開啟確認是否已更新至 v1.2.0）
+    // 1. 健康檢查與診斷端點
     if (pathname === "/healthz" || pathname === "/") {
       return jsonResponse({
         status: "ok",
         service: "alpha-vantage-mcp",
-        version: "1.2.0",
+        version: "1.3.0",
         transport: "streamable-http",
-        oauth: "rfc9728-rfc8414-rfc7591-enabled",
+        auth_mode: "direct-or-oauth",
         has_api_key_secret: Boolean(env.ALPHAVANTAGE_API_KEY),
       });
     }
 
-    // 2. OAuth 2.0 Protected Resource Metadata (RFC 9728 - 支援根路徑與 /mcp 後綴變體)
+    // 2. OAuth 2.0 Protected Resource Metadata (RFC 9728)
     if (
       pathname === "/.well-known/oauth-protected-resource" ||
       pathname === "/.well-known/oauth-protected-resource/mcp"
@@ -324,14 +320,24 @@ export default {
       });
     }
 
-    // 3. OAuth 2.0 Authorization Server Metadata (RFC 8414) & OpenID Connect Discovery 變體
+    // 3. OAuth 2.0 Authorization Server Metadata (RFC 8414)
     if (
       pathname === "/.well-known/oauth-authorization-server" ||
       pathname === "/.well-known/oauth-authorization-server/mcp" ||
-      pathname === "/.well-known/openid-configuration" ||
-      pathname === "/mcp/.well-known/openid-configuration"
+      pathname === "/.well-known/openid-configuration"
     ) {
-      return jsonResponse(buildAuthServerMetadata(origin));
+      return jsonResponse({
+        issuer: origin,
+        authorization_endpoint: `${origin}/oauth/authorize`,
+        token_endpoint: `${origin}/oauth/token`,
+        registration_endpoint: `${origin}/oauth/register`,
+        response_types_supported: ["code"],
+        response_modes_supported: ["query"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
+        code_challenge_methods_supported: ["S256", "plain"],
+        scopes_supported: ["mcp:tools"],
+      });
     }
 
     // 4. OAuth 2.0 Dynamic Client Registration (RFC 7591)
@@ -342,12 +348,10 @@ export default {
       } catch {
         reqBody = {};
       }
-      const clientId = `gemini-mcp-${crypto.randomUUID().slice(0, 8)}`;
-      const clientSecret = `secret_${crypto.randomUUID().replace(/-/g, "")}`;
       return jsonResponse(
         {
-          client_id: clientId,
-          client_secret: clientSecret,
+          client_id: `gemini-mcp-${crypto.randomUUID().slice(0, 8)}`,
+          client_secret: `secret_${crypto.randomUUID().replace(/-/g, "")}`,
           client_id_issued_at: Math.floor(Date.now() / 1000),
           client_secret_expires_at: 0,
           redirect_uris: reqBody.redirect_uris || [],
@@ -362,7 +366,7 @@ export default {
       );
     }
 
-    // 5. OAuth 2.0 Authorization Endpoint (核發授權碼並帶 state/iss 導回 Gemini callback)
+    // 5. OAuth 2.0 Authorization Endpoint
     if (pathname === "/oauth/authorize") {
       const redirectUri = url.searchParams.get("redirect_uri");
       const state = url.searchParams.get("state");
@@ -372,8 +376,7 @@ export default {
       }
 
       const callbackUrl = new URL(redirectUri);
-      const authCode = `av_code_${crypto.randomUUID()}`;
-      callbackUrl.searchParams.set("code", authCode);
+      callbackUrl.searchParams.set("code", `av_code_${crypto.randomUUID()}`);
       callbackUrl.searchParams.set("iss", origin);
       if (state) {
         callbackUrl.searchParams.set("state", state);
@@ -382,15 +385,13 @@ export default {
       return Response.redirect(callbackUrl.toString(), 302);
     }
 
-    // 6. OAuth 2.0 Token Endpoint (支援 application/x-www-form-urlencoded 與 JSON)
+    // 6. OAuth 2.0 Token Endpoint
     if (pathname === "/oauth/token" && request.method === "POST") {
-      const accessToken = `av_mcp_token_${crypto.randomUUID()}`;
-      const refreshToken = `av_mcp_refresh_${crypto.randomUUID()}`;
       return jsonResponse({
-        access_token: accessToken,
+        access_token: `av_mcp_token_${crypto.randomUUID()}`,
         token_type: "Bearer",
         expires_in: 86400 * 30,
-        refresh_token: refreshToken,
+        refresh_token: `av_mcp_refresh_${crypto.randomUUID()}`,
         scope: "mcp:tools",
       });
     }
@@ -399,9 +400,10 @@ export default {
     if (pathname === "/mcp") {
       const authHeader = request.headers.get("Authorization");
       const queryApiKey = url.searchParams.get("apikey");
+      const requireOAuth = url.searchParams.get("auth") === "oauth";
 
-      // 未帶任何憑證時：回傳標準 401 + WWW-Authenticate (含 resource_metadata 與 authorization_uri)
-      if (!authHeader && !queryApiKey) {
+      // 若強制要求 OAuth (?auth=oauth) 或尚未設定 Secret 且未提供憑證，才回傳 401 觸發 OAuth
+      if ((requireOAuth && !authHeader) || (!env.ALPHAVANTAGE_API_KEY && !authHeader && !queryApiKey)) {
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -422,6 +424,7 @@ export default {
         );
       }
 
+      // 優先順序：URL ?apikey > Bearer Token（若非內建 OAuth Token）> Cloudflare Secret
       let effectiveApiKey = queryApiKey || env.ALPHAVANTAGE_API_KEY;
       if (authHeader) {
         const token = authHeader.replace(/^Bearer\s+/i, "").trim();
@@ -452,16 +455,7 @@ export default {
       await server.connect(transport);
 
       const response = await transport.handleRequest(request);
-      const newHeaders = new Headers(response.headers);
-      for (const [k, v] of Object.entries(CORS_HEADERS)) {
-        newHeaders.set(k, v);
-      }
-
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: newHeaders,
-      });
+      return withCors(response);
     }
 
     return new Response("Not Found. Use /mcp for Streamable HTTP MCP endpoint.", {
