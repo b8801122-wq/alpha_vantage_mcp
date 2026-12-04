@@ -1,7 +1,3 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { z } from "zod";
-
 export interface Env {
   ALPHAVANTAGE_API_KEY?: string;
 }
@@ -11,13 +7,170 @@ const AV_BASE_URL = "https://www.alphavantage.co/query";
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Authorization",
-  "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
+  "Access-Control-Allow-Headers": "*",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id",
 };
 
-/**
- * 統一向 Alpha Vantage 發送查詢請求並處理速率限制訊息
- */
+const TOOLS = [
+  {
+    name: "get_global_quote",
+    description: "取得美股或 ETF 的最新報價、漲跌幅與成交量（例如 SCHG, BRK-B, IAUM, PLTR）",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股代碼，例如 SCHG、BRK-B、PLTR",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_daily_prices",
+    description: "取得美股或 ETF 的歷史每日開高低收與成交量（OHLCV）",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股代碼，例如 SCHG、BRK-B、IAUM、PLTR",
+        },
+        outputsize: {
+          type: "string",
+          enum: ["compact", "full"],
+          default: "compact",
+          description: "compact 回傳最近 100 筆交易日；full 回傳完整 20 年歷史資料",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_company_overview",
+    description: "取得公司基本面資訊、市值、本益比（P/E）、股價淨值比（P/B）、EPS、殖利率與 52 週高低點",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股個股代碼，例如 PLTR、BRK-B、AAPL",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_earnings",
+    description: "取得公司歷年年度與季度實際 EPS、預估 EPS 及盈餘驚喜（Earnings Surprise）",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股個股代碼，例如 PLTR、BRK-B",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_income_statement",
+    description: "取得公司年度與季度損益表（營收、毛利、營業利益、淨利）",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股個股代碼，例如 PLTR",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_rsi",
+    description: "計算指定標的之 RSI 相對強弱技術指標",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股代碼，例如 SCHG、PLTR",
+        },
+        interval: {
+          type: "string",
+          enum: ["daily", "weekly", "monthly"],
+          default: "daily",
+          description: "K 線週期",
+        },
+        time_period: {
+          type: "integer",
+          default: 14,
+          description: "計算期數，預設為 14",
+        },
+        series_type: {
+          type: "string",
+          enum: ["close", "open", "high", "low"],
+          default: "close",
+          description: "計算價格基準，預設為 close",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_sma",
+    description: "計算指定標的之簡單移動平均線（SMA，例如 20 日、50 日、200 日均線）",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: {
+          type: "string",
+          description: "美股代碼，例如 SCHG、PLTR",
+        },
+        interval: {
+          type: "string",
+          enum: ["daily", "weekly", "monthly"],
+          default: "daily",
+          description: "K 線週期",
+        },
+        time_period: {
+          type: "integer",
+          default: 50,
+          description: "均線天數，例如 20、50、200",
+        },
+        series_type: {
+          type: "string",
+          enum: ["close", "open", "high", "low"],
+          default: "close",
+          description: "計算價格基準，預設為 close",
+        },
+      },
+      required: ["symbol"],
+    },
+  },
+  {
+    name: "get_news_sentiment",
+    description: "取得指定美股代碼的最新財經新聞與 AI 情緒評分",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tickers: {
+          type: "string",
+          description: "美股代碼，多檔可用逗號分隔，例如 PLTR 或 SCHG,BRK-B",
+        },
+        limit: {
+          type: "integer",
+          default: 10,
+          description: "回傳新聞則數上限，預設 10",
+        },
+      },
+      required: ["tickers"],
+    },
+  },
+];
+
 async function fetchAlphaVantage(
   params: Record<string, string | undefined>,
   apiKey: string
@@ -33,7 +186,7 @@ async function fetchAlphaVantage(
 
   const response = await fetch(url.toString(), {
     headers: {
-      "User-Agent": "alpha-vantage-mcp-cloudflare/1.3",
+      "User-Agent": "alpha-vantage-mcp-cloudflare/1.4",
     },
   });
 
@@ -70,395 +223,264 @@ async function fetchAlphaVantage(
   return JSON.stringify(data, null, 2);
 }
 
-/**
- * 建立並註冊所有 Alpha Vantage MCP 工具
- */
-function createMcpServer(apiKey: string): McpServer {
-  const server = new McpServer({
-    name: "alpha-vantage-mcp",
-    version: "1.3.0",
-  });
-
-  // 1. 即時/最新收盤報價 (GLOBAL_QUOTE)
-  server.tool(
-    "get_global_quote",
-    "取得美股或 ETF 的最新報價、漲跌幅與成交量（例如 SCHG, BRK-B, IAUM, PLTR）",
-    {
-      symbol: z.string().describe("美股代碼，例如 SCHG、BRK-B、PLTR"),
-    },
-    async ({ symbol }) => {
-      const text = await fetchAlphaVantage({ function: "GLOBAL_QUOTE", symbol }, apiKey);
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 2. 日線歷史股價 (TIME_SERIES_DAILY)
-  server.tool(
-    "get_daily_prices",
-    "取得美股或 ETF 的歷史每日開高低收與成交量（OHLCV）",
-    {
-      symbol: z.string().describe("美股代碼，例如 SCHG、BRK-B、IAUM、PLTR"),
-      outputsize: z
-        .enum(["compact", "full"])
-        .optional()
-        .default("compact")
-        .describe("compact 回傳最近 100 筆交易日；full 回傳完整 20 年歷史資料"),
-    },
-    async ({ symbol, outputsize }) => {
-      const text = await fetchAlphaVantage(
-        { function: "TIME_SERIES_DAILY", symbol, outputsize },
+async function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  apiKey: string
+): Promise<string> {
+  switch (name) {
+    case "get_global_quote":
+      return fetchAlphaVantage(
+        { function: "GLOBAL_QUOTE", symbol: String(args.symbol || "") },
         apiKey
       );
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 3. 公司基本面與估值概況 (OVERVIEW)
-  server.tool(
-    "get_company_overview",
-    "取得公司基本面資訊、市值、本益比（P/E）、股價淨值比（P/B）、EPS、殖利率與 52 週高低點",
-    {
-      symbol: z.string().describe("美股個股代碼，例如 PLTR、BRK-B、AAPL"),
-    },
-    async ({ symbol }) => {
-      const text = await fetchAlphaVantage({ function: "OVERVIEW", symbol }, apiKey);
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 4. 季度與年度盈餘報告 (EARNINGS)
-  server.tool(
-    "get_earnings",
-    "取得公司歷年年度與季度實際 EPS、預估 EPS 及盈餘驚喜（Earnings Surprise）",
-    {
-      symbol: z.string().describe("美股個股代碼，例如 PLTR、BRK-B"),
-    },
-    async ({ symbol }) => {
-      const text = await fetchAlphaVantage({ function: "EARNINGS", symbol }, apiKey);
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 5. 損益表 (INCOME_STATEMENT)
-  server.tool(
-    "get_income_statement",
-    "取得公司年度與季度損益表（營收、毛利、營業利益、淨利）",
-    {
-      symbol: z.string().describe("美股個股代碼，例如 PLTR"),
-    },
-    async ({ symbol }) => {
-      const text = await fetchAlphaVantage({ function: "INCOME_STATEMENT", symbol }, apiKey);
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 6. 技術指標：相對強弱指標 (RSI)
-  server.tool(
-    "get_rsi",
-    "計算指定標的之 RSI 相對強弱技術指標",
-    {
-      symbol: z.string().describe("美股代碼，例如 SCHG、PLTR"),
-      interval: z
-        .enum(["daily", "weekly", "monthly"])
-        .optional()
-        .default("daily")
-        .describe("K 線週期"),
-      time_period: z
-        .number()
-        .int()
-        .positive()
-        .optional()
-        .default(14)
-        .describe("計算期數，預設為 14"),
-      series_type: z
-        .enum(["close", "open", "high", "low"])
-        .optional()
-        .default("close")
-        .describe("計算價格基準，預設為 close"),
-    },
-    async ({ symbol, interval, time_period, series_type }) => {
-      const text = await fetchAlphaVantage(
+    case "get_daily_prices":
+      return fetchAlphaVantage(
+        {
+          function: "TIME_SERIES_DAILY",
+          symbol: String(args.symbol || ""),
+          outputsize: args.outputsize ? String(args.outputsize) : "compact",
+        },
+        apiKey
+      );
+    case "get_company_overview":
+      return fetchAlphaVantage(
+        { function: "OVERVIEW", symbol: String(args.symbol || "") },
+        apiKey
+      );
+    case "get_earnings":
+      return fetchAlphaVantage(
+        { function: "EARNINGS", symbol: String(args.symbol || "") },
+        apiKey
+      );
+    case "get_income_statement":
+      return fetchAlphaVantage(
+        { function: "INCOME_STATEMENT", symbol: String(args.symbol || "") },
+        apiKey
+      );
+    case "get_rsi":
+      return fetchAlphaVantage(
         {
           function: "RSI",
-          symbol,
-          interval,
-          time_period: String(time_period),
-          series_type,
+          symbol: String(args.symbol || ""),
+          interval: args.interval ? String(args.interval) : "daily",
+          time_period: String(args.time_period ?? 14),
+          series_type: args.series_type ? String(args.series_type) : "close",
         },
         apiKey
       );
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 7. 技術指標：簡單移動平均線 (SMA)
-  server.tool(
-    "get_sma",
-    "計算指定標的之簡單移動平均線（SMA，例如 20 日、50 日、200 日均線）",
-    {
-      symbol: z.string().describe("美股代碼，例如 SCHG、PLTR"),
-      interval: z
-        .enum(["daily", "weekly", "monthly"])
-        .optional()
-        .default("daily")
-        .describe("K 線週期"),
-      time_period: z
-        .number()
-        .int()
-        .positive()
-        .optional()
-        .default(50)
-        .describe("均線天數，例如 20、50、200"),
-      series_type: z
-        .enum(["close", "open", "high", "low"])
-        .optional()
-        .default("close")
-        .describe("計算價格基準，預設為 close"),
-    },
-    async ({ symbol, interval, time_period, series_type }) => {
-      const text = await fetchAlphaVantage(
+    case "get_sma":
+      return fetchAlphaVantage(
         {
           function: "SMA",
-          symbol,
-          interval,
-          time_period: String(time_period),
-          series_type,
+          symbol: String(args.symbol || ""),
+          interval: args.interval ? String(args.interval) : "daily",
+          time_period: String(args.time_period ?? 50),
+          series_type: args.series_type ? String(args.series_type) : "close",
         },
         apiKey
       );
-      return { content: [{ type: "text", text }] };
-    }
-  );
-
-  // 8. 市場新聞與情緒分析 (NEWS_SENTIMENT)
-  server.tool(
-    "get_news_sentiment",
-    "取得指定美股代碼的最新財經新聞與 AI 情緒評分",
-    {
-      tickers: z.string().describe("美股代碼，多檔可用逗號分隔，例如 PLTR 或 SCHG,BRK-B"),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(50)
-        .optional()
-        .default(10)
-        .describe("回傳新聞則數上限，預設 10"),
-    },
-    async ({ tickers, limit }) => {
-      const text = await fetchAlphaVantage(
+    case "get_news_sentiment":
+      return fetchAlphaVantage(
         {
           function: "NEWS_SENTIMENT",
-          tickers,
-          limit: String(limit),
+          tickers: String(args.tickers || ""),
+          limit: String(args.limit ?? 10),
         },
         apiKey
       );
-      return { content: [{ type: "text", text }] };
+    default:
+      throw new Error(`Unknown tool: ${name}`);
+  }
+}
+
+function jsonRpcOk(id: unknown, result: unknown, sessionId?: string): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...CORS_HEADERS,
+  };
+  if (sessionId) {
+    headers["Mcp-Session-Id"] = sessionId;
+  }
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result,
+    }),
+    { status: 200, headers }
+  );
+}
+
+function jsonRpcErr(id: unknown, code: number, message: string, status = 200): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      error: { code, message },
+    }),
+    {
+      status,
+      headers: {
+        "Content-Type": "application/json",
+        ...CORS_HEADERS,
+      },
     }
   );
-
-  return server;
-}
-
-function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body, null, 2), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      ...CORS_HEADERS,
-      ...extraHeaders,
-    },
-  });
-}
-
-function withCors(response: Response): Response {
-  const headers = new Headers(response.headers);
-  for (const [k, v] of Object.entries(CORS_HEADERS)) {
-    headers.set(k, v);
-  }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const origin = url.origin;
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
-    // 處理所有路徑的 CORS 預檢請求
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    // 1. 健康檢查與診斷端點
+    // 健康檢查端點
     if (pathname === "/healthz" || pathname === "/") {
-      return jsonResponse({
-        status: "ok",
-        service: "alpha-vantage-mcp",
-        version: "1.3.0",
-        transport: "streamable-http",
-        auth_mode: "direct-or-oauth",
-        has_api_key_secret: Boolean(env.ALPHAVANTAGE_API_KEY),
-      });
-    }
-
-    // 2. OAuth 2.0 Protected Resource Metadata (RFC 9728)
-    if (
-      pathname === "/.well-known/oauth-protected-resource" ||
-      pathname === "/.well-known/oauth-protected-resource/mcp"
-    ) {
-      return jsonResponse({
-        resource: `${origin}/mcp`,
-        authorization_servers: [origin],
-        bearer_methods_supported: ["header"],
-        scopes_supported: ["mcp:tools"],
-      });
-    }
-
-    // 3. OAuth 2.0 Authorization Server Metadata (RFC 8414)
-    if (
-      pathname === "/.well-known/oauth-authorization-server" ||
-      pathname === "/.well-known/oauth-authorization-server/mcp" ||
-      pathname === "/.well-known/openid-configuration"
-    ) {
-      return jsonResponse({
-        issuer: origin,
-        authorization_endpoint: `${origin}/oauth/authorize`,
-        token_endpoint: `${origin}/oauth/token`,
-        registration_endpoint: `${origin}/oauth/register`,
-        response_types_supported: ["code"],
-        response_modes_supported: ["query"],
-        grant_types_supported: ["authorization_code", "refresh_token"],
-        token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
-        code_challenge_methods_supported: ["S256", "plain"],
-        scopes_supported: ["mcp:tools"],
-      });
-    }
-
-    // 4. OAuth 2.0 Dynamic Client Registration (RFC 7591)
-    if (pathname === "/oauth/register" && request.method === "POST") {
-      let reqBody: Record<string, unknown> = {};
-      try {
-        reqBody = (await request.json()) as Record<string, unknown>;
-      } catch {
-        reqBody = {};
-      }
-      return jsonResponse(
+      return new Response(
+        JSON.stringify(
+          {
+            status: "ok",
+            service: "alpha-vantage-mcp",
+            version: "1.4.0",
+            transport: "streamable-http-jsonrpc",
+            has_api_key_secret: Boolean(env.ALPHAVANTAGE_API_KEY),
+          },
+          null,
+          2
+        ),
         {
-          client_id: `gemini-mcp-${crypto.randomUUID().slice(0, 8)}`,
-          client_secret: `secret_${crypto.randomUUID().replace(/-/g, "")}`,
-          client_id_issued_at: Math.floor(Date.now() / 1000),
-          client_secret_expires_at: 0,
-          redirect_uris: reqBody.redirect_uris || [],
-          grant_types: ["authorization_code", "refresh_token"],
-          response_types: ["code"],
-          token_endpoint_auth_method:
-            typeof reqBody.token_endpoint_auth_method === "string"
-              ? reqBody.token_endpoint_auth_method
-              : "none",
-        },
-        201
+          status: 200,
+          headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+        }
       );
     }
 
-    // 5. OAuth 2.0 Authorization Endpoint
-    if (pathname === "/oauth/authorize") {
-      const redirectUri = url.searchParams.get("redirect_uri");
-      const state = url.searchParams.get("state");
-
-      if (!redirectUri) {
-        return jsonResponse({ error: "invalid_request", error_description: "Missing redirect_uri" }, 400);
+    // 同時支援 /mcp 與 /sse 路徑，避免任何客戶端路徑習慣問題
+    if (pathname === "/mcp" || pathname === "/sse") {
+      // Streamable HTTP 規範：客戶端在 POST initialize 後可能會發送 GET 嘗試開啟 SSE 監聽流
+      // 若不支援長連線 SSE，依 MCP 2025-03-26 規範應明確回傳 405 Method Not Allowed（而不是 406 或掛起）
+      if (request.method === "GET") {
+        return new Response("Method Not Allowed", {
+          status: 405,
+          headers: {
+            Allow: "POST, DELETE, OPTIONS",
+            ...CORS_HEADERS,
+          },
+        });
       }
 
-      const callbackUrl = new URL(redirectUri);
-      callbackUrl.searchParams.set("code", `av_code_${crypto.randomUUID()}`);
-      callbackUrl.searchParams.set("iss", origin);
-      if (state) {
-        callbackUrl.searchParams.set("state", state);
+      if (request.method === "DELETE") {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
       }
 
-      return Response.redirect(callbackUrl.toString(), 302);
-    }
+      if (request.method !== "POST") {
+        return new Response("Method Not Allowed", { status: 405, headers: CORS_HEADERS });
+      }
 
-    // 6. OAuth 2.0 Token Endpoint
-    if (pathname === "/oauth/token" && request.method === "POST") {
-      return jsonResponse({
-        access_token: `av_mcp_token_${crypto.randomUUID()}`,
-        token_type: "Bearer",
-        expires_in: 86400 * 30,
-        refresh_token: `av_mcp_refresh_${crypto.randomUUID()}`,
-        scope: "mcp:tools",
-      });
-    }
+      let payload: Record<string, unknown>;
+      try {
+        payload = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return jsonRpcErr(null, -32700, "Parse error: Invalid JSON", 400);
+      }
 
-    // 7. MCP Streamable HTTP 主端點
-    if (pathname === "/mcp") {
-      const authHeader = request.headers.get("Authorization");
-      const queryApiKey = url.searchParams.get("apikey");
-      const requireOAuth = url.searchParams.get("auth") === "oauth";
+      const id = payload.id;
+      const method = String(payload.method || "");
+      const params = (payload.params as Record<string, unknown>) || {};
 
-      // 若強制要求 OAuth (?auth=oauth) 或尚未設定 Secret 且未提供憑證，才回傳 401 觸發 OAuth
-      if ((requireOAuth && !authHeader) || (!env.ALPHAVANTAGE_API_KEY && !authHeader && !queryApiKey)) {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            error: {
-              code: -32001,
-              message: "Unauthorized: OAuth Bearer token required.",
-            },
-            id: null,
-          }),
+      // JSON-RPC Notification（無 id，例如 notifications/initialized）必須回傳 202 Accepted 空主體
+      if (id === undefined || id === null && method.startsWith("notifications/")) {
+        return new Response(null, { status: 202, headers: CORS_HEADERS });
+      }
+
+      const incomingSessionId = request.headers.get("Mcp-Session-Id");
+      const sessionId = incomingSessionId || crypto.randomUUID();
+
+      // 1. initialize 握手（動態配合客戶端的 protocolVersion，確保 100% 相容）
+      if (method === "initialize") {
+        const clientVersion =
+          typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26";
+        return jsonRpcOk(
+          id,
           {
-            status: 401,
-            headers: {
-              "Content-Type": "application/json",
-              "WWW-Authenticate": `Bearer realm="alpha-vantage-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:tools"`,
-              ...CORS_HEADERS,
+            protocolVersion: clientVersion,
+            capabilities: {
+              tools: {
+                listChanged: false,
+              },
             },
-          }
+            serverInfo: {
+              name: "alpha-vantage-mcp",
+              version: "1.4.0",
+            },
+          },
+          sessionId
         );
       }
 
-      // 優先順序：URL ?apikey > Bearer Token（若非內建 OAuth Token）> Cloudflare Secret
-      let effectiveApiKey = queryApiKey || env.ALPHAVANTAGE_API_KEY;
-      if (authHeader) {
-        const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-        if (!token.startsWith("av_mcp_token_") && !env.ALPHAVANTAGE_API_KEY) {
-          effectiveApiKey = token;
+      // 2. ping 檢測
+      if (method === "ping") {
+        return jsonRpcOk(id, {}, sessionId);
+      }
+
+      // 3. tools/list 列出所有工具
+      if (method === "tools/list") {
+        return jsonRpcOk(id, { tools: TOOLS }, sessionId);
+      }
+
+      // 4. tools/call 執行工具
+      if (method === "tools/call") {
+        const apiKey = url.searchParams.get("apikey") || env.ALPHAVANTAGE_API_KEY;
+        if (!apiKey) {
+          return jsonRpcOk(
+            id,
+            {
+              content: [
+                {
+                  type: "text",
+                  text: "錯誤：Cloudflare Worker 尚未設定 ALPHAVANTAGE_API_KEY Secret，請至 Cloudflare 後台 Variables and Secrets 新增。",
+                },
+              ],
+              isError: true,
+            },
+            sessionId
+          );
+        }
+
+        const toolName = String(params.name || "");
+        const toolArgs = (params.arguments as Record<string, unknown>) || {};
+
+        try {
+          const resultText = await executeTool(toolName, toolArgs, apiKey);
+          return jsonRpcOk(
+            id,
+            {
+              content: [{ type: "text", text: resultText }],
+              isError: false,
+            },
+            sessionId
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return jsonRpcOk(
+            id,
+            {
+              content: [{ type: "text", text: `執行工具失敗: ${message}` }],
+              isError: true,
+            },
+            sessionId
+          );
         }
       }
 
-      if (!effectiveApiKey) {
-        return jsonResponse(
-          {
-            jsonrpc: "2.0",
-            error: {
-              code: -32002,
-              message: "伺服器尚未設定 ALPHAVANTAGE_API_KEY Secret，請至 Cloudflare 後台新增。",
-            },
-            id: null,
-          },
-          500
-        );
-      }
-
-      const transport = new WebStandardStreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-      });
-
-      const server = createMcpServer(effectiveApiKey);
-      await server.connect(transport);
-
-      const response = await transport.handleRequest(request);
-      return withCors(response);
+      return jsonRpcErr(id, -32601, `Method not found: ${method}`);
     }
 
-    return new Response("Not Found. Use /mcp for Streamable HTTP MCP endpoint.", {
+    return new Response("Not Found. Use /mcp for MCP endpoint.", {
       status: 404,
       headers: CORS_HEADERS,
     });
