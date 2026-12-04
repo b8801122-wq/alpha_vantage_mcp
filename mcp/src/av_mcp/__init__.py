@@ -1,1 +1,0 @@
-# MCP Lambda project
