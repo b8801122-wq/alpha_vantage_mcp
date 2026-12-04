@@ -1,6 +1,6 @@
-# Alpha Vantage MCP Server (Cloudflare Workers + Streamable HTTP)
+# Alpha Vantage MCP Server (Cloudflare Workers + Streamable HTTP JSON-RPC 2.0)
 
-支援 Streamable HTTP 協定（預設免 OAuth 跳轉直連模式，並相容 OAuth 2.1 `?auth=oauth` 模式）的 Alpha Vantage MCP 伺服器。
+零外部 SDK 相依、原生相容 MCP Streamable HTTP 協定的 Cloudflare Worker。
 
-- 預設直連端點（推薦，與 PyPortfolioOpt / TWSEMCPServer 相同）：`https://alpha-vantage-mcp.b8801122.workers.dev/mcp`
-- OAuth 2.1 模式端點：`https://alpha-vantage-mcp.b8801122.workers.dev/mcp?auth=oauth`
+- MCP 端點：`https://alpha-vantage-mcp.b8801122.workers.dev/mcp`
+- 健康檢查：`https://alpha-vantage-mcp.b8801122.workers.dev/healthz`
