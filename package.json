@@ -1,6 +1,6 @@
 {
   "name": "alpha-vantage-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Alpha Vantage MCP Server (Streamable HTTP) on Cloudflare Workers",
   "scripts": {
@@ -13,8 +13,8 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20261201.0",
-    "typescript": "^5.9.3",
-    "wrangler": "^4.50.0"
+    "@cloudflare/workers-types": "latest",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
   }
 }
