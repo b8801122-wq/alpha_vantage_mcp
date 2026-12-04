@@ -1,23 +1,12 @@
-# Alpha Vantage MCP Server (Cloudflare Workers + Streamable HTTP)
+# Alpha Vantage MCP Server (Cloudflare Workers + Streamable HTTP + OAuth 2.1)
 
-專為 Cloudflare Workers 無伺服器環境打造的 Alpha Vantage MCP 伺服器，支援 **Streamable HTTP** 協定，可直接掛載至 Gemini 連接器。
+支援標準 **MCP OAuth 2.1 自動探索（RFC 9728 / RFC 8414 / RFC 7591 Dynamic Client Registration）** 與 **Streamable HTTP** 協定的 Alpha Vantage MCP 伺服器，專為 Gemini 自訂連接器設計。
 
-## 專案結構
+## 新增 OAuth 端點說明
 
-- `src/index.ts`：MCP Streamable HTTP 主程式（包含報價、歷史股價、公司概況、EPS 盈餘、損益表、RSI、SMA、新聞情緒 8 項工具）
-- `wrangler.jsonc`：Cloudflare Workers 部署設定檔
-- `package.json`：相依套件與部署指令
-- `tsconfig.json`：TypeScript 編譯設定
-
-## 部署步驟
-
-1. **連接 GitHub 自動部署（Cloudflare Dashboard）**：
-   - 登入 Cloudflare Dashboard → **Workers & Pages** → **Create** → 匯入此 GitHub 倉庫。
-   - **Build command** 留空（或填 `npm run typecheck`），**Deploy command** 填 `npx wrangler deploy`。
-2. **設定 API 金鑰（Secret）**：
-   - 在 Cloudflare Worker 專案的 **Settings → Variables and Secrets** 中新增 Secret：
-     - Variable name: `ALPHAVANTAGE_API_KEY`
-     - Value: 填入您的 Alpha Vantage API Key
-3. **掛載至 Gemini 連接器**：
-   - 傳輸協定選擇 **Streamable HTTP**
-   - 網址填入：`https://alpha-vantage-mcp.<您的子網域>.workers.dev/mcp`
+- `/.well-known/oauth-protected-resource`：宣告受保護資源與授權伺服器位置
+- `/.well-known/oauth-authorization-server`：OAuth 2.1 中繼資料探索端點
+- `/oauth/register`：支援 Gemini 動態註冊 Client ID
+- `/oauth/authorize`：標準 OAuth 授權導向端點
+- `/oauth/token`：換發 Bearer Access Token 端點
+- `/mcp`：Streamable HTTP 主端點（未帶 Token 時回傳標準 `401` 與 `WWW-Authenticate` 標頭觸發 Gemini 自動完成 OAuth 驗證）
