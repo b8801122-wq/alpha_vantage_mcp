@@ -1,0 +1,2 @@
+# 複製為 .dev.vars 供本機 wrangler dev 測試使用（切勿將真實金鑰提交至公開 GitHub）
+ALPHAVANTAGE_API_KEY=your_alphavantage_api_key_here
